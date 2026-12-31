@@ -14,6 +14,7 @@ type Config struct {
 	GeminiAPIKey string
 	GeminiModel  string
 	OllamaURL    string
+	OllamaModel  string
 }
 
 // Load reads settings from the environment. A .env file is used if present.
@@ -27,6 +28,7 @@ func Load() Config {
 		GeminiAPIKey: os.Getenv("GEMINI_API_KEY"),
 		GeminiModel:  getEnv("GEMINI_MODEL", "gemini-3.5-flash-lite"),
 		OllamaURL:    getEnv("OLLAMA_URL", "http://localhost:11434"),
+		OllamaModel:  getEnv("OLLAMA_MODEL", "tinyllama"),
 	}
 }
 
