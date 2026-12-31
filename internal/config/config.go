@@ -12,6 +12,7 @@ type Config struct {
 	GroqAPIKey   string
 	GroqModel    string
 	GeminiAPIKey string
+	GeminiModel  string
 	OllamaURL    string
 }
 
@@ -24,6 +25,7 @@ func Load() Config {
 		GroqAPIKey:   os.Getenv("GROQ_API_KEY"),
 		GroqModel:    getEnv("GROQ_MODEL", "openai/gpt-oss-20b"),
 		GeminiAPIKey: os.Getenv("GEMINI_API_KEY"),
+		GeminiModel:  getEnv("GEMINI_MODEL", "gemini-3.5-flash-lite"),
 		OllamaURL:    getEnv("OLLAMA_URL", "http://localhost:11434"),
 	}
 }
