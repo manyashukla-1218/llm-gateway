@@ -10,6 +10,7 @@ import (
 type Config struct {
 	Port         string
 	GroqAPIKey   string
+	GroqModel    string
 	GeminiAPIKey string
 	OllamaURL    string
 }
@@ -21,6 +22,7 @@ func Load() Config {
 	return Config{
 		Port:         getEnv("PORT", "8080"),
 		GroqAPIKey:   os.Getenv("GROQ_API_KEY"),
+		GroqModel:    getEnv("GROQ_MODEL", "openai/gpt-oss-20b"),
 		GeminiAPIKey: os.Getenv("GEMINI_API_KEY"),
 		OllamaURL:    getEnv("OLLAMA_URL", "http://localhost:11434"),
 	}
