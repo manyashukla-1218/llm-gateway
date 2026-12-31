@@ -4,9 +4,12 @@ import (
 	"encoding/json"
 	"log"
 	"net/http"
+
+	"github.com/manyashukla-1218/llm-gateway/internal/config"
 )
 
 func main() {
+	cfg := config.Load()
 	mux := http.NewServeMux()
 
 	mux.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) {
@@ -14,6 +17,7 @@ func main() {
 		json.NewEncoder(w).Encode(map[string]string{"status": "ok"})
 	})
 
-	log.Println("Gateway running on :8080")
-	log.Fatal(http.ListenAndServe(":8080", mux))
+	addr := ":" + cfg.Port
+	log.Printf("Gateway running on %s", addr)
+	log.Fatal(http.ListenAndServe(addr, mux))
 }
