@@ -67,3 +67,14 @@ func TestGetEnvInt(t *testing.T) {
 		t.Errorf("missing: got %d, want fallback 9", got)
 	}
 }
+func TestDatabasePathDefaultAndOverride(t *testing.T) {
+	t.Setenv("DATABASE_PATH", "")
+	if got := Load().DatabasePath; got != "data/gateway.db" {
+		t.Errorf("default = %q, want data/gateway.db", got)
+	}
+
+	t.Setenv("DATABASE_PATH", "other/usage.db")
+	if got := Load().DatabasePath; got != "other/usage.db" {
+		t.Errorf("override = %q, want other/usage.db", got)
+	}
+}

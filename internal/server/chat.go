@@ -8,17 +8,30 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
+	"time"
 
+	"github.com/manyashukla-1218/llm-gateway/internal/middleware"
 	"github.com/manyashukla-1218/llm-gateway/internal/provider"
 	"github.com/manyashukla-1218/llm-gateway/internal/router"
+	"github.com/manyashukla-1218/llm-gateway/internal/store"
 )
 
-const maxBodyBytes = 1 << 20 // 1 MB
+const (
+	maxBodyBytes = 1 << 20 // 1 MB
+
+	// statusClientClosed is the (unofficial) status that is recorded when the client left before an answer was sent.
+	statusClientClosed = 499
+)
 
 // Chatter is anything that can answer a chat request (the router, or a fake in tests).
 type Chatter interface {
 	Chat(ctx context.Context, req provider.ChatRequest) (router.Result, error)
 	ChatStream(ctx context.Context, req provider.ChatRequest, emit provider.StreamFunc) (router.Result, error)
+}
+
+// Recorder saves usage records (the store, or a fake in tests). Record must not block.
+type Recorder interface {
+	Record(store.Record)
 }
 
 // chatRequest is the JSON body of POST /v1/chat.
@@ -45,23 +58,58 @@ type fallback struct {
 	Failed []string `json:"failed"`
 }
 
-// ChatHandler handles POST /v1/chat. With "stream": true the answer is sent as Server-Sent Events.
+// ChatHandler handles POST /v1/chat without saving usage records.
 func ChatHandler(c Chatter) http.HandlerFunc {
+	return ChatHandlerWithRecorder(c, nil)
+}
+
+// ChatHandlerWithRecorder handles POST /v1/chat and saves one usage record per request.
+// With "stream": true the answer is sent as Server-Sent Events. A nil recorder disables recording.
+func ChatHandlerWithRecorder(c Chatter, rec Recorder) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		start := time.Now()
+		user := middleware.UserFromContext(r.Context())
+
+		// save writes one usage record. It never blocks and does nothing without a recorder.
+		save := func(status int, stream bool, res router.Result) {
+			if rec == nil {
+				return
+			}
+			name := res.Response.Provider
+			if name == "" {
+				name = "none"
+			}
+			rec.Record(store.Record{
+				Time:         start,
+				User:         user,
+				Provider:     name,
+				Model:        res.Response.Model,
+				Status:       status,
+				Stream:       stream,
+				FallbackUsed: status < 400 && len(res.Failed) > 0,
+				LatencyMS:    time.Since(start).Milliseconds(),
+				InputTokens:  res.Response.InputTokens,
+				OutputTokens: res.Response.OutputTokens,
+			})
+		}
+
 		r.Body = http.MaxBytesReader(w, r.Body, maxBodyBytes)
 
 		var req chatRequest
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid JSON body"})
+			save(http.StatusBadRequest, false, router.Result{})
 			return
 		}
 		if msg := validate(req.ChatRequest); msg != "" {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": msg})
+			save(http.StatusBadRequest, req.Stream, router.Result{})
 			return
 		}
 
 		if req.Stream {
-			streamChat(w, r, c, req.ChatRequest)
+			status, res := streamChat(w, r, c, req.ChatRequest)
+			save(status, true, res)
 			return
 		}
 
@@ -69,11 +117,13 @@ func ChatHandler(c Chatter) http.HandlerFunc {
 		if err != nil {
 			slog.Error("chat failed", "error", err)
 			writeBadGateway(w, res)
+			save(http.StatusBadGateway, false, res)
 			return
 		}
 
 		w.Header().Set("X-Provider", res.Response.Provider)
 		writeJSON(w, http.StatusOK, toChatResponse(res))
+		save(http.StatusOK, false, res)
 	}
 }
 
@@ -85,7 +135,8 @@ func ChatHandler(c Chatter) http.HandlerFunc {
 //
 // The response headers are written only when the first piece arrives. Until then a failure can still
 // be answered with a normal JSON error, and the router can still fall back to another provider.
-func streamChat(w http.ResponseWriter, r *http.Request, c Chatter, req provider.ChatRequest) {
+// It returns the status to record and the result of the router.
+func streamChat(w http.ResponseWriter, r *http.Request, c Chatter, req provider.ChatRequest) (int, router.Result) {
 	rc := http.NewResponseController(w)
 	started := false
 
@@ -115,19 +166,20 @@ func streamChat(w http.ResponseWriter, r *http.Request, c Chatter, req provider.
 			slog.Error("stream interrupted", "error", err)
 			writeEvent(w, "error", map[string]string{"error": "stream interrupted"})
 			rc.Flush()
-			return
+			return http.StatusBadGateway, res
 		}
 		if r.Context().Err() != nil {
-			return // the client went away, nobody is listening
+			return statusClientClosed, res // the client went away, nobody is listening
 		}
 		slog.Error("chat failed", "error", err)
 		writeBadGateway(w, res)
-		return
+		return http.StatusBadGateway, res
 	}
 
 	start()
 	writeEvent(w, "done", toChatResponse(res))
 	rc.Flush()
+	return http.StatusOK, res
 }
 
 func toChatResponse(res router.Result) chatResponse {
