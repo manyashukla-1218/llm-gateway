@@ -22,8 +22,11 @@ type Gemini struct {
 	client  *http.Client
 }
 
-// Compile-time check that Gemini satisfies Provider.
-var _ Provider = (*Gemini)(nil)
+// Compile-time checks that Gemini satisfies Provider and Streamer.
+var (
+	_ Provider = (*Gemini)(nil)
+	_ Streamer = (*Gemini)(nil)
+)
 
 // NewGemini creates a Gemini provider with a 30 second timeout.
 func NewGemini(apiKey, model string) *Gemini {
@@ -51,15 +54,17 @@ type geminiRequest struct {
 	Contents          []geminiContent `json:"contents"`
 }
 
+type geminiUsage struct {
+	PromptTokenCount     int `json:"promptTokenCount"`
+	CandidatesTokenCount int `json:"candidatesTokenCount"`
+}
+
 type geminiResponse struct {
 	Candidates []struct {
 		Content geminiContent `json:"content"`
 	} `json:"candidates"`
-	UsageMetadata struct {
-		PromptTokenCount     int `json:"promptTokenCount"`
-		CandidatesTokenCount int `json:"candidatesTokenCount"`
-	} `json:"usageMetadata"`
-	ModelVersion string `json:"modelVersion"`
+	UsageMetadata geminiUsage `json:"usageMetadata"`
+	ModelVersion  string      `json:"modelVersion"`
 }
 
 // toGeminiRequest converts our messages to Gemini's format:
@@ -93,45 +98,54 @@ func toGeminiRequest(msgs []Message) geminiRequest {
 	return out
 }
 
-func (g *Gemini) Chat(ctx context.Context, req ChatRequest) (ChatResponse, error) {
+// send posts the payload to url and returns the open response.
+// The caller must close the body. A non-200 status is turned into an error.
+func (g *Gemini) send(ctx context.Context, url string, payload any) (*http.Response, error) {
 	if g.apiKey == "" {
-		return ChatResponse{}, errors.New("gemini: GEMINI_API_KEY is not set")
+		return nil, errors.New("gemini: GEMINI_API_KEY is not set")
 	}
 
-	model := req.Model
-	if model == "" {
-		model = g.model
-	}
-
-	body, err := json.Marshal(toGeminiRequest(req.Messages))
+	body, err := json.Marshal(payload)
 	if err != nil {
-		return ChatResponse{}, fmt.Errorf("gemini: encode request: %w", err)
+		return nil, fmt.Errorf("gemini: encode request: %w", err)
 	}
 
-	url := fmt.Sprintf("%s/models/%s:generateContent", g.baseURL, model)
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
 	if err != nil {
-		return ChatResponse{}, fmt.Errorf("gemini: build request: %w", err)
+		return nil, fmt.Errorf("gemini: build request: %w", err)
 	}
 	httpReq.Header.Set("x-goog-api-key", g.apiKey)
 	httpReq.Header.Set("Content-Type", "application/json")
 
 	resp, err := g.client.Do(httpReq)
 	if err != nil {
-		return ChatResponse{}, fmt.Errorf("gemini: call api: %w", err)
+		return nil, fmt.Errorf("gemini: call api: %w", err)
+	}
+
+	if resp.StatusCode != http.StatusOK {
+		defer resp.Body.Close()
+		data, _ := io.ReadAll(io.LimitReader(resp.Body, 300))
+		return nil, fmt.Errorf("gemini: status %d: %s", resp.StatusCode, data)
+	}
+	return resp, nil
+}
+
+func (g *Gemini) Chat(ctx context.Context, req ChatRequest) (ChatResponse, error) {
+	model := req.Model
+	if model == "" {
+		model = g.model
+	}
+
+	url := fmt.Sprintf("%s/models/%s:generateContent", g.baseURL, model)
+	resp, err := g.send(ctx, url, toGeminiRequest(req.Messages))
+	if err != nil {
+		return ChatResponse{}, err
 	}
 	defer resp.Body.Close()
 
 	data, err := io.ReadAll(resp.Body)
 	if err != nil {
 		return ChatResponse{}, fmt.Errorf("gemini: read response: %w", err)
-	}
-
-	if resp.StatusCode != http.StatusOK {
-		if len(data) > 300 {
-			data = data[:300]
-		}
-		return ChatResponse{}, fmt.Errorf("gemini: status %d: %s", resp.StatusCode, data)
 	}
 
 	var out geminiResponse
@@ -158,5 +172,65 @@ func (g *Gemini) Chat(ctx context.Context, req ChatRequest) (ChatResponse, error
 		Content:      text.String(),
 		InputTokens:  out.UsageMetadata.PromptTokenCount,
 		OutputTokens: out.UsageMetadata.CandidatesTokenCount,
+	}, nil
+}
+
+// ChatStream streams the answer piece by piece through emit.
+func (g *Gemini) ChatStream(ctx context.Context, req ChatRequest, emit StreamFunc) (ChatResponse, error) {
+	model := req.Model
+	if model == "" {
+		model = g.model
+	}
+
+	url := fmt.Sprintf("%s/models/%s:streamGenerateContent?alt=sse", g.baseURL, model)
+	resp, err := g.send(ctx, url, toGeminiRequest(req.Messages))
+	if err != nil {
+		return ChatResponse{}, err
+	}
+	defer resp.Body.Close()
+
+	var text strings.Builder
+	var usage geminiUsage
+	respModel := model
+
+	err = readSSE(resp.Body, func(data string) (bool, error) {
+		var chunk geminiResponse
+		if err := json.Unmarshal([]byte(data), &chunk); err != nil {
+			return false, fmt.Errorf("decode stream chunk: %w", err)
+		}
+		if chunk.ModelVersion != "" {
+			respModel = chunk.ModelVersion
+		}
+		if chunk.UsageMetadata.PromptTokenCount > 0 || chunk.UsageMetadata.CandidatesTokenCount > 0 {
+			usage = chunk.UsageMetadata
+		}
+
+		if len(chunk.Candidates) == 0 {
+			return false, nil
+		}
+		for _, p := range chunk.Candidates[0].Content.Parts {
+			if p.Text == "" {
+				continue
+			}
+			text.WriteString(p.Text)
+			if err := emit(p.Text); err != nil {
+				return false, err
+			}
+		}
+		return false, nil
+	})
+	if err != nil {
+		return ChatResponse{}, fmt.Errorf("gemini: read stream: %w", err)
+	}
+	if text.Len() == 0 {
+		return ChatResponse{}, errors.New("gemini: stream returned no text")
+	}
+
+	return ChatResponse{
+		Provider:     g.Name(),
+		Model:        respModel,
+		Content:      text.String(),
+		InputTokens:  usage.PromptTokenCount,
+		OutputTokens: usage.CandidatesTokenCount,
 	}, nil
 }
