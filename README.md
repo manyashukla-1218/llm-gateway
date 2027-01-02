@@ -1,6 +1,6 @@
 ![CI](https://github.com/manyashukla-1218/llm-gateway/actions/workflows/ci.yml/badge.svg)
 ![License](https://img.shields.io/badge/license-MIT-blue.svg)
-![Go](https://img.shields.io/badge/Go-1.22%2B-00ADD8.svg)
+![Go](https://img.shields.io/badge/Go-1.27%2B-00ADD8.svg)
 ![Status](https://img.shields.io/badge/status-early%20development-orange.svg)
 
 # llm-gateway
@@ -32,34 +32,34 @@ A lightweight LLM gateway written in Go. It puts one authenticated HTTP API in f
 
 Applications that call LLM APIs run into the same problems again and again:
 
-| Problem            | What happens                           | What the gateway does                                                      |
-| ------------------ | -------------------------------------- | -------------------------------------------------------------------------- |
-| Vendor lock-in     | Code is tied to one provider's API     | One unified API; providers are swappable                                   |
-| Downtime           | The provider fails and so does the app | Falls back to the next provider automatically                              |
-| No protection      | Anyone can burn your provider quota    | API-key authentication and per-user rate limits                            |
-| No visibility      | Nobody knows who called what           | One structured log line per request, with the user and duration            |
-| Cost blindness     | Nobody knows who used how many tokens  | Token usage is returned for every request (persistent tracking is planned) |
-| Repeated questions | The same prompt is paid for twice      | Per-user response cache (planned)                                          |
+| Problem | What happens | What the gateway does |
+|---|---|---|
+| Vendor lock-in | Code is tied to one provider's API | One unified API; providers are swappable |
+| Downtime | The provider fails and so does the app | Falls back to the next provider automatically |
+| No protection | Anyone can burn your provider quota | API-key authentication and per-user rate limits |
+| No visibility | Nobody knows who called what | One structured log line per request, with the user and duration |
+| Cost blindness | Nobody knows who used how many tokens | Token usage is returned for every request (persistent tracking is planned) |
+| Repeated questions | The same prompt is paid for twice | Per-user response cache (planned) |
 
 ## 2. Features
 
-| Feature                                             | Status  |
-| --------------------------------------------------- | ------- |
-| Health endpoint                                     | Done    |
-| Provider interface and mock provider                | Done    |
-| Groq, Gemini and Ollama providers                   | Done    |
-| Configuration from environment variables and `.env` | Done    |
-| Unified `POST /v1/chat` endpoint                    | Done    |
-| Fallback with a timeout per provider attempt        | Done    |
-| Input validation and request size limit             | Done    |
-| API-key authentication                              | Done    |
-| Per-user rate limiting (token bucket)               | Done    |
-| Structured request logging with request IDs         | Done    |
-| Streaming responses (SSE)                           | Planned |
-| Usage, latency and cost tracking (SQLite)           | Planned |
-| Per-user response cache                             | Planned |
-| Docker image and live deployment                    | Planned |
-| Agent endpoint with tool calling                    | Planned |
+| Feature | Status |
+|---|---|
+| Health endpoint | Done |
+| Provider interface and mock provider | Done |
+| Groq, Gemini and Ollama providers | Done |
+| Configuration from environment variables and `.env` | Done |
+| Unified `POST /v1/chat` endpoint | Done |
+| Fallback with a timeout per provider attempt | Done |
+| Input validation and request size limit | Done |
+| API-key authentication | Done |
+| Per-user rate limiting (token bucket) | Done |
+| Structured request logging with request IDs | Done |
+| Streaming responses (Server-Sent Events) | Done |
+| Usage, latency and cost tracking (SQLite) | Planned |
+| Per-user response cache | Planned |
+| Docker image and live deployment | Planned |
+| Agent endpoint with tool calling | Planned |
 
 ## 3. Architecture
 
@@ -185,24 +185,41 @@ $body = @{ messages = @(@{ role = "user"; content = "Say hello in one short sent
 Invoke-RestMethod -Method Post -Uri http://localhost:8080/v1/chat -Headers $h -ContentType "application/json" -Body $body
 ```
 
+To see the answer arrive piece by piece, add `"stream": true` (`-N` stops curl from buffering):
+
+```bash
+curl -N -X POST http://localhost:8080/v1/chat \
+  -H "Authorization: Bearer gw-0123456789abcdef" \
+  -H "Content-Type: application/json" \
+  -d '{"messages":[{"role":"user","content":"Explain Go in 3 sentences."}],"stream":true}'
+```
+
+On Windows PowerShell, write the JSON body to a file and use `curl.exe`:
+
+```powershell
+$f = "$env:TEMP\body.json"
+'{"messages":[{"role":"user","content":"Explain Go in 3 sentences."}],"stream":true}' | Out-File -Encoding ascii $f
+curl.exe -N -X POST http://localhost:8080/v1/chat -H "Authorization: Bearer gw-0123456789abcdef" -H "Content-Type: application/json" --data-binary "@$f"
+```
+
 No cloud key is needed to try the gateway with a local model: install [Ollama](https://ollama.com), pull a model, and set `OLLAMA_MODEL` to its name.
 
 ## 5. Configuration
 
 Settings are read from environment variables. A `.env` file in the working directory is loaded automatically if it exists.
 
-| Variable                | Description                                           | Default                                     |
-| ----------------------- | ----------------------------------------------------- | ------------------------------------------- |
-| `PORT`                  | Server port                                           | `8080`                                      |
-| `GATEWAY_API_KEYS`      | Client keys as `name:key`, separated by commas        | none (every `/v1/chat` request is rejected) |
-| `RATE_LIMIT_PER_MINUTE` | Sustained requests per minute for each user           | `20`                                        |
-| `RATE_LIMIT_BURST`      | Requests a user may send at once before being limited | `5`                                         |
-| `GROQ_API_KEY`          | Groq API key                                          | none (provider is skipped)                  |
-| `GROQ_MODEL`            | Groq model name                                       | `openai/gpt-oss-20b`                        |
-| `GEMINI_API_KEY`        | Gemini API key                                        | none (provider is skipped)                  |
-| `GEMINI_MODEL`          | Gemini model name                                     | `gemini-3.5-flash-lite`                     |
-| `OLLAMA_URL`            | Address of the local Ollama server                    | `http://localhost:11434`                    |
-| `OLLAMA_MODEL`          | Local model name                                      | `tinyllama`                                 |
+| Variable | Description | Default |
+|---|---|---|
+| `PORT` | Server port | `8080` |
+| `GATEWAY_API_KEYS` | Client keys as `name:key`, separated by commas | none (every `/v1/chat` request is rejected) |
+| `RATE_LIMIT_PER_MINUTE` | Sustained requests per minute for each user | `20` |
+| `RATE_LIMIT_BURST` | Requests a user may send at once before being limited | `5` |
+| `GROQ_API_KEY` | Groq API key | none (provider is skipped) |
+| `GROQ_MODEL` | Groq model name | `openai/gpt-oss-20b` |
+| `GEMINI_API_KEY` | Gemini API key | none (provider is skipped) |
+| `GEMINI_MODEL` | Gemini model name | `gemini-3.5-flash-lite` |
+| `OLLAMA_URL` | Address of the local Ollama server | `http://localhost:11434` |
+| `OLLAMA_MODEL` | Local model name | `tinyllama` |
 
 Notes:
 
@@ -219,7 +236,7 @@ Notes:
 Public. Returns `200 OK`:
 
 ```json
-{ "status": "ok" }
+{"status":"ok"}
 ```
 
 ### POST /v1/chat
@@ -228,19 +245,20 @@ Sends a conversation to the first available provider.
 
 Headers:
 
-| Header          | Required | Description            |
-| --------------- | -------- | ---------------------- |
-| `Authorization` | yes      | `Bearer <gateway key>` |
-| `Content-Type`  | yes      | `application/json`     |
+| Header | Required | Description |
+|---|---|---|
+| `Authorization` | yes | `Bearer <gateway key>` |
+| `Content-Type` | yes | `application/json` |
 
 Request body:
 
-| Field                | Type   | Required | Description                                                 |
-| -------------------- | ------ | -------- | ----------------------------------------------------------- |
-| `messages`           | array  | yes      | Conversation so far, at least one message                   |
-| `messages[].role`    | string | yes      | `system`, `user` or `assistant`                             |
-| `messages[].content` | string | yes      | Message text, must not be empty                             |
-| `model`              | string | no       | Overrides the configured model of the provider that answers |
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `messages` | array | yes | Conversation so far, at least one message |
+| `messages[].role` | string | yes | `system`, `user` or `assistant` |
+| `messages[].content` | string | yes | Message text, must not be empty |
+| `model` | string | no | Overrides the configured model of the provider that answers |
+| `stream` | boolean | no | `true` returns the answer as Server-Sent Events (see [Streaming](#streaming)) |
 
 Example request body:
 
@@ -267,9 +285,9 @@ Example response (values will differ):
 
 Response headers:
 
-| Header         | Description                                                         |
-| -------------- | ------------------------------------------------------------------- |
-| `X-Provider`   | Name of the provider that answered                                  |
+| Header | Description |
+|---|---|
+| `X-Provider` | Name of the provider that answered |
 | `X-Request-ID` | Identifier of the request; the same value appears in the server log |
 
 When the first provider fails, the next one answers and the response shows it:
@@ -280,15 +298,42 @@ When the first provider fails, the next one answers and the response shows it:
 
 Error responses:
 
-| Status | When                                                                               | Body                                                                  |
-| ------ | ---------------------------------------------------------------------------------- | --------------------------------------------------------------------- |
-| 400    | Invalid JSON, empty `messages`, unknown role, empty content, body larger than 1 MB | `{"error":"..."}`                                                     |
-| 401    | Missing or invalid gateway key (response includes `WWW-Authenticate: Bearer`)      | `{"error":"missing or invalid API key"}`                              |
-| 405    | Wrong HTTP method                                                                  | standard Go message                                                   |
-| 429    | Rate limit exceeded (response includes `Retry-After` in seconds)                   | `{"error":"rate limit exceeded, retry later"}`                        |
-| 502    | Every provider failed                                                              | `{"error":"all providers failed","tried":["groq","gemini","ollama"]}` |
+| Status | When | Body |
+|---|---|---|
+| 400 | Invalid JSON, empty `messages`, unknown role, empty content, body larger than 1 MB | `{"error":"..."}` |
+| 401 | Missing or invalid gateway key (response includes `WWW-Authenticate: Bearer`) | `{"error":"missing or invalid API key"}` |
+| 405 | Wrong HTTP method | standard Go message |
+| 429 | Rate limit exceeded (response includes `Retry-After` in seconds) | `{"error":"rate limit exceeded, retry later"}` |
+| 502 | Every provider failed | `{"error":"all providers failed","tried":["groq","gemini","ollama"]}` |
 
 Internal provider error details are written to the server log and are not sent to the client.
+
+### Streaming
+
+With `"stream": true` the answer is sent while the model writes it, as Server-Sent Events (`Content-Type: text/event-stream`).
+
+| Event | Data | Meaning |
+|---|---|---|
+| default (no event name) | `{"delta":"text"}` | One piece of the answer |
+| `done` | the same JSON as a normal response (provider, model, full content, usage, fallback) | The stream finished successfully |
+| `error` | `{"error":"stream interrupted"}` | The provider failed after some text had already been sent |
+
+Example output:
+
+```
+data: {"delta":"Go"}
+
+data: {"delta":" is a"}
+
+event: done
+data: {"provider":"groq","model":"openai/gpt-oss-20b","content":"Go is a...","usage":{"input_tokens":80,"output_tokens":203},"fallback":{"used":false,"failed":[]}}
+```
+
+Rules:
+
+1. Validation errors (400), authentication errors (401), rate limits (429) and a failure before the first piece (502) are answered with normal JSON errors.
+2. The stream response has no `X-Provider` header, because the provider is only known at the end. Read it from the `done` event.
+3. Fallback works until the first piece has been sent. After that, a provider failure ends the stream with an `error` event, because another provider cannot continue a half-written answer.
 
 ## 7. Middleware
 
@@ -319,6 +364,7 @@ One log line per request with the request ID, method, path, status code, duratio
 3. If an attempt fails or times out, the next provider is tried and the failed provider is recorded.
 4. If the client cancels the request, no further providers are called.
 5. If every provider fails, the gateway answers with `502` and the list of providers it tried.
+6. For streaming requests, falling back is only possible before the first piece of text has been sent (see [Streaming](#streaming)).
 
 ## 9. Project structure
 
@@ -379,6 +425,8 @@ Workflow: every change starts as an issue, is developed on a branch, and is merg
 8. **Authenticate before rate limiting.** The limit is per user, so the user must be known first; unauthenticated requests never create limiter state.
 9. **Standard library first.** HTTP routing, JSON, logging (`log/slog`) and tests use the standard library. External dependencies are `godotenv` and `golang.org/x/time/rate`.
 10. **Errors stay private.** Provider error details go to the log; clients get a short, safe message.
+11. **Streaming with a callback.** A provider calls a small `emit` function for every piece of text. The router wraps it to know whether anything was sent, which decides whether a fallback is still possible.
+12. **Response headers are written late when streaming.** They are sent only when the first piece arrives, so an early failure can still be answered with a proper JSON error.
 
 ## 12. Security notes
 
@@ -395,7 +443,8 @@ Workflow: every change starts as an issue, is developed on a branch, and is merg
 1. The rate limiter is in memory: its state is lost on restart, and it is not shared between several instances.
 2. Gateway keys are configured in the environment; there is no key management API.
 3. There is no persistence yet, so usage is returned per request but not stored.
-4. Responses are not streamed yet.
+4. The HTTP client of Groq and Gemini has a 30 second limit and the router allows 60 seconds per attempt, so very long streamed answers can be cut off.
+5. Streaming needs every proxy in front of the gateway to pass events through without buffering.
 
 ## 14. Roadmap
 
@@ -406,7 +455,7 @@ Workflow: every change starts as an issue, is developed on a branch, and is merg
 - [x] Groq, Gemini and Ollama providers
 - [x] `POST /v1/chat` with fallback
 - [x] Request logging, API-key authentication and per-user rate limiting
-- [ ] Streaming responses (SSE)
+- [x] Streaming responses (SSE)
 - [ ] SQLite: usage, latency and cost tracking, `GET /v1/usage`
 - [ ] Per-user response cache
 - [ ] Load test and published benchmark numbers
