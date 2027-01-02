@@ -22,6 +22,9 @@ type Config struct {
 	GatewayKeys     map[string]string
 	RateLimitPerMin int
 	RateLimitBurst  int
+
+	// DatabasePath is the SQLite file where usage is stored.
+	DatabasePath string
 }
 
 // Load reads settings from the environment. A .env file is used if present.
@@ -40,6 +43,8 @@ func Load() Config {
 		GatewayKeys:     parseKeys(os.Getenv("GATEWAY_API_KEYS")),
 		RateLimitPerMin: getEnvInt("RATE_LIMIT_PER_MINUTE", 20),
 		RateLimitBurst:  getEnvInt("RATE_LIMIT_BURST", 5),
+
+		DatabasePath: getEnv("DATABASE_PATH", "data/gateway.db"),
 	}
 }
 
